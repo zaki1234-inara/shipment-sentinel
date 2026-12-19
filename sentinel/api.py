@@ -20,6 +20,8 @@ def create_app(
     data_dir: Optional[str] = None,
     as_of: Optional[datetime] = None,
     config: Optional[dict] = None,
+    agent_model=None,
+    mailer=None,
 ) -> FastAPI:
     """App factory. All environment-specific settings are injectable, which keeps tests hermetic."""
     db_path = db_path or os.environ.get("SENTINEL_DB", "data/sentinel.db")
@@ -114,6 +116,59 @@ def create_app(
         rows = [dict(r) for r in conn.execute(
             "SELECT carrier, source_file, reason, raw_json FROM rejects ORDER BY id DESC LIMIT ?", (limit,))]
         return {"count": len(rows), "items": rows}
+
+    # --- investigation agent ---------------------------------------------------------------
+
+    @app.post("/investigate/{carrier}/{tracking_no}")
+    def investigate(carrier: str, tracking_no: str, conn=Depends(get_conn)):
+        """Run the agent on one flagged shipment. It can only propose drafts; a human approves them."""
+        from .agent import make_model, run_investigation
+
+        try:
+            model = agent_model or make_model()
+            return run_investigation(conn, carrier, tracking_no, model, now(), cfg)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+
+    @app.get("/cases/{case_id}")
+    def case(case_id: int, conn=Depends(get_conn)):
+        """A case with its report and the full tool-call transcript (the audit trail)."""
+        import json
+
+        row = conn.execute("SELECT * FROM agent_cases WHERE id = ?", (case_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="case not found")
+        d = dict(row)
+        d["report"] = json.loads(d.pop("report_json")) if d["report_json"] else None
+        d["transcript"] = json.loads(d.pop("transcript_json")) if d["transcript_json"] else None
+        return d
+
+    @app.get("/drafts")
+    def drafts(status: Optional[str] = Query(None, pattern="^(pending|approved|rejected)$"), conn=Depends(get_conn)):
+        from .agent import list_drafts
+
+        items = list_drafts(conn, status)
+        return {"count": len(items), "items": items}
+
+    def _decide(draft_id: int, approve: bool, conn):
+        from .agent import decide
+
+        try:
+            return decide(conn, draft_id, approve, now(), mailer)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+    @app.post("/drafts/{draft_id}/approve")
+    def approve_draft(draft_id: int, conn=Depends(get_conn)):
+        return _decide(draft_id, True, conn)
+
+    @app.post("/drafts/{draft_id}/reject")
+    def reject_draft(draft_id: int, conn=Depends(get_conn)):
+        return _decide(draft_id, False, conn)
 
     return app
 

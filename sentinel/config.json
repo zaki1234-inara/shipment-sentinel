@@ -26,6 +26,11 @@
     "Lumen Apparel": { "tier": "standard" },
     "Redwood Furniture Co": { "tier": "standard" }
   },
+  "carrier_contacts": {
+    "acme_freight": "claims@acme-freight.example",
+    "blueline": "exceptions@blueline-logistics.example",
+    "coastal_express": "support@coastal-express.example"
+  },
   "actions": {
     "LOST": "Open a loss claim with the carrier and start a replacement shipment.",
     "DAMAGE": "Request photos and a damage report from the carrier; arrange a replacement or claim.",

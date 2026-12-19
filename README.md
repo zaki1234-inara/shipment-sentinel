@@ -2,7 +2,7 @@
 
 **Turn three carriers' incompatible shipment feeds into one ranked list of what an ops team should fix first.**
 
-Shipment Sentinel ingests tracking feeds from multiple carriers (CSV, JSON, pipe-delimited), normalizes them into a single schema, detects delivery exceptions (late, stalled, damaged, lost, customs holds, bad addresses), and scores each one by urgency using business rules the customer can tune. It exposes the result as an HTTP API, a CLI report, and SQL views a BI tool can query directly.
+Shipment Sentinel ingests tracking feeds from multiple carriers (CSV, JSON, pipe-delimited), normalizes them into a single schema, detects delivery exceptions (late, stalled, damaged, lost, customs holds, bad addresses), and scores each one by urgency using business rules the customer can tune. It exposes the result as an HTTP API, a CLI report, and SQL views a BI tool can query directly. On top of that sits a **tool-using investigation agent** that works a flagged shipment like an ops analyst would (reads the facts, checks the customer and carrier, writes a case report, drafts a carrier email) with a human approving anything that leaves the system.
 
 > **Scenario, not a production system.** This project simulates a realistic customer engagement: a mid-market distributor whose ops team spends its mornings reconciling carrier portals by hand. All carriers, customers, and data are fictional and synthetically generated (`python -m sentinel generate`). The mess in the data (duplicates, mixed units and timezones, junk rows) is modeled on problems integrations really hit.
 
@@ -19,8 +19,9 @@ Shipment Sentinel ingests tracking feeds from multiple carriers (CSV, JSON, pipe
 
 ```bash
 make install      # python deps (FastAPI, uvicorn, pytest)
-make test         # 26 tests
+make test         # 46 tests
 make demo         # generate feeds -> ingest -> triage -> print the work queue
+make agent-demo   # ...then run the investigation agent on the top exception
 make serve        # API on http://127.0.0.1:8000  (interactive docs at /docs)
 ```
 
@@ -64,6 +65,7 @@ Each queue item also carries a plain-English summary, e.g.:
 | `sentinel/triage.py` | Priority scoring, suggested actions, summaries (template or optional LLM). |
 | `sentinel/config.json` | Thresholds, scoring weights, customer tiers, recommended actions. |
 | `sentinel/sql/` | Schema plus analytics views (`v_open_exceptions`, `v_carrier_scorecard`, ...). |
+| `sentinel/agent/` | Investigation agent: tool registry with guardrails (`tools.py`), bounded loop with audit trail (`loop.py`), model backends (`models.py`), human approval (`drafts.py`). |
 | `sentinel/api.py`, `cli.py` | Interfaces. The API is a thin layer over the same functions the CLI uses. |
 
 ### API
@@ -75,7 +77,48 @@ Each queue item also carries a plain-English summary, e.g.:
 | `GET /shipments/{carrier}/{tracking_no}` | One shipment with its flags, score, and recommended action |
 | `GET /stats` | Carrier scorecard, customer exposure, failure-mode breakdown |
 | `GET /rejects` | Quarantined rows and why: the data-quality conversation to have with each carrier |
+| `POST /investigate/{carrier}/{tracking_no}` | Run the agent on one flagged shipment; returns the case report and any proposed draft |
+| `GET /cases/{id}` | A case with its report and the full tool-call transcript (the audit trail) |
+| `GET /drafts?status=` | Emails the agent proposed |
+| `POST /drafts/{id}/approve`, `/reject` | The human decision. Only `approve` triggers a send. |
 | `GET /health` | Liveness check (used by the Docker healthcheck) |
+
+## Investigation agent
+
+```bash
+python -m sentinel investigate                  # top of the queue, or: investigate blueline/BLU857004135
+python -m sentinel drafts                       # review what the agent proposed
+python -m sentinel approve 1                    # or: reject 1
+```
+
+For a flagged shipment the agent runs a bounded tool-use loop (max 8 model turns) over six tools:
+
+| Tool | Kind | Purpose |
+|---|---|---|
+| `get_shipment`, `get_customer_shipments`, `get_carrier_stats`, `get_customer_sla` | read-only | Gather facts from the same database the queue is built from |
+| `draft_carrier_email` | proposes only | Saves one email draft as `pending`. It cannot send. |
+| `submit_case_report` | terminal | Structured report: summary, likely cause, evidence, actions, confidence, `needs_human` |
+
+Real output from the demo data (top exception, abridged):
+
+```
+Case 1: blueline/BLU857004135  model=scripted-offline  status=complete  steps=6
+Lumen Apparel's blueline shipment BLU857004135 (Dallas, TX to Richmond, VA) is P1 (score 84.8) with flag(s): LATE, LOST.
+Likely cause: The carrier's last scan says the package cannot be located at a facility.
+Confidence: high   Needs human: yes
+Draft #1 to exceptions@blueline-logistics.example is PENDING (not sent).
+```
+
+**Guardrails are enforced in code, not in the prompt.** The model can ask for anything; the tool layer decides.
+
+- It has **no send tool**. The most it can do is create a `pending` draft, and a person must approve it (`decide()` in `drafts.py`). Sending goes through a single `Mailer` interface; the default only logs, because no email integration is connected.
+- **The recipient is never model-controlled.** It comes from `carrier_contacts` in config; a model passing its own `to` argument gets an error back.
+- **One draft per case, and only about the shipment under investigation.** Drafting about another shipment is rejected.
+- **Carrier-supplied text is treated as untrusted.** Tool results clip it to 300 characters and label it `UNTRUSTED`, and the system prompt says to ignore instructions found in it. A test plants a prompt-injection string in a scan description and asserts the draft recipient is unchanged. This is defense in depth, not a proof against injection: the human approval step is the final backstop.
+- **Bounded and failure-tolerant.** Bad tool calls come back to the model as errors; a model or network failure ends the case as `error` instead of crashing; a model that never finishes ends as `max_steps_exceeded`.
+- **Auditable.** Every case stores its full transcript (`agent_cases`), and every draft records who decided and when.
+
+**Two backends, one interface.** By default the agent runs on `ScriptedModel`, a deterministic offline stand-in that follows a fixed investigation plan. It is **not a language model**: it exists so the loop, guardrails, audit trail and approval flow can be demoed and tested with no API key. `SENTINEL_AGENT=live` (plus `ANTHROPIC_API_KEY` and `pip install anthropic`) switches to a real model over the Anthropic tool-use API, with the same tools and guardrails. Live mode fails loudly rather than silently falling back.
 
 ## Design decisions
 
@@ -96,7 +139,10 @@ Each queue item also carries a plain-English summary, e.g.:
 - **Date-only ETAs bias on-time stats.** Acme sends dates without times, which I treat as end of day (the most lenient reading, so we never flag a shipment late a day early). That makes Acme's on-time rate (92.8% in the demo) look better than the others (about 66-68%) for a reason unrelated to performance. A real engagement should confirm Acme's cutoff convention before anyone compares carriers on this number.
 - **Scoring weights are reasoned starting points, not tuned.** The right values come from the customer's real cost of each failure type.
 - **SQLite and batch ingestion** are a deliberate fit for a single-site pilot. See the deployment playbook for the production path.
-- **No authentication on the API.** It's meant to sit behind the customer's network controls or a gateway for a pilot.
+- **No authentication on the API.** It's meant to sit behind the customer's network controls or a gateway for a pilot. This matters more with the agent: anyone who can reach `/drafts/{id}/approve` can approve a send.
+- **The live-model path has not been run against the real API.** It is unit-tested against a fake SDK response (message translation, request shape), and the scripted backend exercises everything else, but I have not observed a real model's behavior with these tools. Expect to iterate on the prompt and tool descriptions once it does.
+- **No agent evaluation set yet.** The tests check guardrails and plumbing, not the quality of a real model's reports. A real engagement would build a small set of labelled cases and score reports against them before trusting the agent's output.
+- **No email integration.** Approving a draft calls a `Mailer` that only logs. Wiring SMTP or a carrier API means implementing one method.
 
 ## Production path
 
@@ -106,12 +152,14 @@ See [`docs/DEPLOYMENT_PLAYBOOK.md`](docs/DEPLOYMENT_PLAYBOOK.md) for the discove
 
 ```
 sentinel/          application package (adapters, ingest, rules, triage, api, cli, sql/)
-tests/             26 tests: adapters, rules/scoring, pipeline invariants, API
+tests/             46 tests: adapters, rules/scoring, pipeline invariants, API, agent guardrails
 docs/              deployment playbook
 Dockerfile         non-root, healthchecked, /data volume
-Makefile           install / test / demo / serve / docker
+Makefile           install / test / demo / agent-demo / serve / docker
 ```
 
 ## Tests
 
-`make test` runs 26 tests covering per-carrier parsing and rejection reasons, rule edge cases (customs holds not double-reported, threshold boundaries), scoring monotonicity (more days late or higher value never lowers priority), merge ordering, idempotent re-ingestion, corrupt-file isolation, SQL views, API validation, and the LLM fallback path.
+`make test` runs 46 tests covering per-carrier parsing and rejection reasons, rule edge cases (customs holds not double-reported, threshold boundaries), scoring monotonicity (more days late or higher value never lowers priority), merge ordering, idempotent re-ingestion, corrupt-file isolation, SQL views, API validation, and the LLM fallback path.
+
+The agent tests include a deliberately misbehaving model that tries to draft about another shipment, choose its own recipient, call a nonexistent send tool, write two drafts, and submit an invalid report; the test asserts each attempt is refused and exactly one draft, addressed to the configured contact, exists. Others cover the bounded loop, model failure, prompt-injection text in carrier data, and the approval flow (nothing sent until approved, a failed send leaves the draft pending, a rejected draft can't be revived).
