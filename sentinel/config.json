@@ -1,0 +1,38 @@
+{
+  "stalled_hours": 48,
+  "base_scores": {
+    "LOST": 60,
+    "DAMAGE": 45,
+    "CUSTOMS": 35,
+    "ADDRESS": 30,
+    "HELD": 25,
+    "LATE": 20,
+    "STALLED": 20
+  },
+  "extra_flag_points": 5,
+  "late_points_per_day": 4,
+  "late_points_cap_days": 7,
+  "value_points_scale": 5,
+  "value_points_cap": 25,
+  "tier_bonus": { "platinum": 20, "gold": 10, "standard": 0 },
+  "thresholds": { "P1": 75, "P2": 55 },
+  "customers": {
+    "Northgate Medical Supply": { "tier": "platinum" },
+    "Orchard Pharmacy Group": { "tier": "platinum" },
+    "Brightside Grocers": { "tier": "gold" },
+    "Alder Robotics": { "tier": "gold" },
+    "Tidewater Electronics": { "tier": "gold" },
+    "Hartley & Sons Hardware": { "tier": "standard" },
+    "Lumen Apparel": { "tier": "standard" },
+    "Redwood Furniture Co": { "tier": "standard" }
+  },
+  "actions": {
+    "LOST": "Open a loss claim with the carrier and start a replacement shipment.",
+    "DAMAGE": "Request photos and a damage report from the carrier; arrange a replacement or claim.",
+    "CUSTOMS": "Contact the broker for the missing customs documentation.",
+    "ADDRESS": "Confirm the delivery address with the customer and request a re-delivery attempt.",
+    "HELD": "Ask the carrier why the shipment is on hold and for a release date.",
+    "LATE": "Get a revised ETA from the carrier and notify the customer proactively.",
+    "STALLED": "Ask the carrier for a trace; no scan activity has been recorded recently."
+  }
+}
