@@ -47,6 +47,18 @@ Each queue item also carries a plain-English summary, e.g.:
 
 > Lumen Apparel: blueline shipment BLU857004135 (Dallas, TX to Richmond, VA). Lost (last scan reads "Unable to locate package at sort facility"); Late (0.7 days past the promised delivery date). Declared value $2,380. Next step: Open a loss claim with the carrier and start a replacement shipment.
 
+## Screenshots
+
+**Interactive API docs** (`make serve`, then open `/docs`)
+
+![Shipment Sentinel API docs listing the ingestion, work queue, and agent endpoints](docs/api-docs.png)
+
+**Ranked work queue and an agent investigation** (`make agent-demo`)
+
+![Terminal output showing the top exceptions, a carrier scorecard, and an agent case report with a pending draft](docs/agent-run.png)
+
+*Both screenshots come from the synthetic demo data. The agent shown runs on the offline scripted backend, not a live language model.*
+
 ## Architecture
 
 ```
